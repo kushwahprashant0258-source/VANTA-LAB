@@ -88,6 +88,128 @@ jobs:
             echo "===== $file ($first-$last) ====="
             sed -n "${first},${last}p" "$file"
           done
+      - name: Apply Minecraft 1.21.11 API migrations
+        working-directory: ${{ steps.source.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          root = Path("src/fabric/java/lab/client/fabric")
+
+          def replace(path, old, new, expected=1):
+              file = root / path
+              source = file.read_text(encoding="utf-8")
+              count = source.count(old)
+              if count != expected:
+                  raise SystemExit(f"{path}: expected {expected} occurrence(s), found {count} for: {old!r}")
+              file.write_text(source.replace(old, new), encoding="utf-8")
+
+          for name in ("VantaFabricClient.java", "VantaFabricFreecam.java", "VantaFabricGameplay.java"):
+              file = root / name
+              source = file.read_text(encoding="utf-8")
+              count = source.count("client.getWindow().getWindow()")
+              if count == 0:
+                  raise SystemExit(f"{name}: expected legacy Window.getWindow() call was not found")
+              file.write_text(source.replace("client.getWindow().getWindow()", "client.getWindow().handle()"), encoding="utf-8")
+
+          replace("VantaFabricVisuals.java",
+                  "client.gameRenderer.getMainCamera().getPosition()",
+                  "client.gameRenderer.getMainCamera().position()")
+          replace("VantaFabricVisuals.java",
+                  "import net.minecraft.client.renderer.LevelRenderer;",
+                  "import net.minecraft.client.renderer.ShapeRenderer;")
+          replace("VantaFabricVisuals.java",
+                  "import net.minecraft.world.phys.Vec3;",
+                  "import net.minecraft.world.phys.Vec3;\nimport net.minecraft.world.phys.shapes.Shapes;")
+          replace("VantaFabricVisuals.java",
+                  "LevelRenderer.renderLineBox(matrices, lines, box, 0.95F, 0.35F, 0.38F, 0.92F);",
+                  "ShapeRenderer.renderShape(matrices, lines, Shapes.create(box), 0.0D, 0.0D, 0.0D, 0xEBF25961, 1.0F);")
+          replace("VantaFabricVisuals.java",
+                  "LevelRenderer.renderLineBox(matrices, lines, box, r, g, b, 0.95F);",
+                  "ShapeRenderer.renderShape(matrices, lines, Shapes.create(box), 0.0D, 0.0D, 0.0D, argb(r, g, b, 0.95F), 1.0F);")
+          replace("VantaFabricVisuals.java",
+                  "LevelRenderer.renderLineBox(matrices, lines, box, 0.95F, 0.9F, 0.3F, 1.0F);",
+                  "ShapeRenderer.renderShape(matrices, lines, Shapes.create(box), 0.0D, 0.0D, 0.0D, 0xFFF2E64D, 1.0F);")
+          helper = """    private static int argb(float red, float green, float blue, float alpha) {
+                  int a = Math.round(alpha * 255.0F) & 0xFF;
+                  int r = Math.round(red * 255.0F) & 0xFF;
+                  int g = Math.round(green * 255.0F) & 0xFF;
+                  int b = Math.round(blue * 255.0F) & 0xFF;
+                  return (a << 24) | (r << 16) | (g << 8) | b;
+              }
+
+          """
+          visuals = root / "VantaFabricVisuals.java"
+          source = visuals.read_text(encoding="utf-8")
+          anchor = "    private void drawNameTag("
+          if source.count(anchor) != 1:
+              raise SystemExit("VantaFabricVisuals.java: drawNameTag insertion point not unique")
+          visuals.write_text(source.replace(anchor, helper + anchor, 1), encoding="utf-8")
+
+          hud = root / "VantaFabricHud.java"
+          source = hud.read_text(encoding="utf-8")
+          for old, new in (
+              ("graphics.pose().pushPose();", "graphics.pose().pushMatrix();"),
+              ("graphics.pose().popPose();", "graphics.pose().popMatrix();"),
+              ("graphics.pose().translate(position.getX(), position.getY(), 0.0F);", "graphics.pose().translate((float) position.getX(), (float) position.getY());"),
+              ("graphics.pose().scale((float) scale, (float) scale, 1.0F);", "graphics.pose().scale((float) scale, (float) scale);"),
+              ("g.pose().pushPose();", "g.pose().pushMatrix();"),
+              ("g.pose().popPose();", "g.pose().popMatrix();"),
+              ("g.pose().translate(x, y, 0);", "g.pose().translate((float) x, (float) y);"),
+              ("g.pose().scale((float) scale, (float) scale, 1.0F);", "g.pose().scale((float) scale, (float) scale);"),
+          ):
+              if source.count(old) != 1:
+                  raise SystemExit(f"VantaFabricHud.java: expected one match for {old!r}, found {source.count(old)}")
+              source = source.replace(old, new, 1)
+          hud.write_text(source, encoding="utf-8")
+
+          editor = root / "VantaFabricHudEditorScreen.java"
+          source = editor.read_text(encoding="utf-8")
+          source = source.replace("import net.minecraft.client.gui.screens.Screen;",
+                                  "import net.minecraft.client.gui.screens.Screen;\nimport net.minecraft.client.input.KeyEvent;\nimport net.minecraft.client.input.MouseButtonEvent;")
+          edits = (
+              ("public boolean mouseClicked(double mouseX, double mouseY, int button)",
+               "public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick)"),
+              ("        if (button == 0) {",
+               "        double mouseX = event.x();\n        double mouseY = event.y();\n        int button = event.button();\n        if (button == 0) {"),
+              ("return super.mouseClicked(mouseX, mouseY, button);", "return super.mouseClicked(event, doubleClick);"),
+              ("public boolean mouseDragged(double mouseX, double mouseY, int button, double dragXAmount, double dragYAmount)",
+               "public boolean mouseDragged(MouseButtonEvent event, double dragXAmount, double dragYAmount)"),
+              ("        if (dragging != null && button == 0) {",
+               "        double mouseX = event.x();\n        double mouseY = event.y();\n        if (dragging != null && event.button() == 0) {"),
+              ("return super.mouseDragged(mouseX, mouseY, button, dragXAmount, dragYAmount)",
+               "return super.mouseDragged(event, dragXAmount, dragYAmount)"),
+              ("public boolean mouseReleased(double mouseX, double mouseY, int button)",
+               "public boolean mouseReleased(MouseButtonEvent event)"),
+              ("        if (button == 0 && dragging != null) {",
+               "        if (event.button() == 0 && dragging != null) {"),
+              ("return super.mouseReleased(mouseX, mouseY, button);", "return super.mouseReleased(event);"),
+              ("public boolean keyPressed(int keyCode, int scanCode, int modifiers)",
+               "public boolean keyPressed(KeyEvent event)"),
+              ("        if (keyCode == 256) {", "        if (event.key() == 256) {"),
+              ("return super.keyPressed(keyCode, scanCode, modifiers);", "return super.keyPressed(event);"),
+          )
+          for old, new in edits:
+              if source.count(old) != 1:
+                  raise SystemExit(f"VantaFabricHudEditorScreen.java: expected one match for {old!r}, found {source.count(old)}")
+              source = source.replace(old, new, 1)
+          editor.write_text(source, encoding="utf-8")
+
+          for name in ("VantaFabricCrosshair.java", "VantaFabricNotesScreen.java", "VantaFabricClient.java"):
+              file = root / name
+              source = file.read_text(encoding="utf-8")
+              count = source.count("(int) setting.getValue()") + source.count("(int) s.getValue()")
+              if count == 0:
+                  raise SystemExit(f"{name}: expected boxed-Double int conversion was not found")
+              source = source.replace("(int) setting.getValue()", "setting.getValue().intValue()")
+              source = source.replace("(int) s.getValue()", "s.getValue().intValue()")
+              file.write_text(source, encoding="utf-8")
+
+          print("Applied checked Minecraft 1.21.11 API migrations to 8 Fabric source files.")
+          PY
+
       - name: Build Fabric mod
         run: gradle --no-daemon clean build
         working-directory: ${{ steps.source.outputs.project_dir }}
