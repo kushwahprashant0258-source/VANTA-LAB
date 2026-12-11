@@ -43,22 +43,26 @@ jobs:
           echo "project_dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
 
       - name: Pin Fabric Loom to a published release
-        working-directory: \${{ steps.source.outputs.project_dir }}
+        working-directory: ${{ steps.source.outputs.project_dir }}
         shell: bash
         run: |
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
-          import re
 
           build_file = Path("build.gradle")
           source = build_file.read_text(encoding="utf-8")
-          pattern = r"""(id\s+['"]net\.fabricmc\.fabric-loom-remap['"]\s+version\s+['"])1\.14(['"])"""
-          updated, count = re.subn(pattern, r"\g<1>1.14.10\2", source, count=1)
-          if count != 1:
+          declarations = [
+              ("id 'net.fabricmc.fabric-loom-remap' version '1.14'", "id 'net.fabricmc.fabric-loom-remap' version '1.14.10'"),
+              ('id "net.fabricmc.fabric-loom-remap" version "1.14"', 'id "net.fabricmc.fabric-loom-remap" version "1.14.10"'),
+          ]
+          for old, new in declarations:
+              if old in source:
+                  build_file.write_text(source.replace(old, new, 1), encoding="utf-8")
+                  print("Pinned net.fabricmc.fabric-loom-remap to published version 1.14.10")
+                  break
+          else:
               raise SystemExit("Expected Loom plugin declaration with version 1.14 was not found; refusing to modify an unexpected build.gradle")
-          build_file.write_text(updated, encoding="utf-8")
-          print("Pinned net.fabricmc.fabric-loom-remap to published version 1.14.10")
           PY
 
       - name: Show toolchain versions
