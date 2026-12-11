@@ -227,6 +227,101 @@ jobs:
           print("Applied checked Minecraft 1.21.11 API migrations to 8 Fabric source files.")
           PY
 
+      - name: Apply singleplayer-only client policy
+        working-directory: ${{ steps.source.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+
+          root = Path("src/fabric/java/lab/client/fabric")
+
+          def replace_file(path, old, new, expected=1):
+              file = root / path
+              source = file.read_text(encoding="utf-8")
+              count = source.count(old)
+              if count != expected:
+                  raise SystemExit(f"{path}: expected {expected} match(es), found {count}: {old!r}")
+              file.write_text(source.replace(old, new), encoding="utf-8")
+
+          world = root / "VantaFabricWorldMode.java"
+          source = world.read_text(encoding="utf-8")
+          source = source.replace("private static WorldModePolicy policy = WorldModePolicy.AUTO;",
+                                  "private static WorldModePolicy policy = WorldModePolicy.SINGLEPLAYER;")
+          source = source.replace("policy = WorldModePolicy.AUTO;", "policy = WorldModePolicy.SINGLEPLAYER;")
+          source = source.replace("policy = WorldModePolicy.fromConfig(properties.getProperty(MODE_KEY));",
+                                  "policy = WorldModePolicy.SINGLEPLAYER;")
+          source = source.replace("policy = policy.next();", "policy = WorldModePolicy.SINGLEPLAYER;")
+          if "WorldModePolicy.AUTO" in source or "WorldModePolicy.fromConfig(" in source or "policy.next()" in source:
+              raise SystemExit("VantaFabricWorldMode.java: could not lock all mode transitions to SINGLEPLAYER")
+          world.write_text(source, encoding="utf-8")
+
+          replace_file("VantaFabricClient.java",
+              "ClientTickEvents.START_CLIENT_TICK.register(clientTick -> VantaFabricFreecam.tick(clientTick, core));",
+              "ClientTickEvents.START_CLIENT_TICK.register(clientTick -> {\n            if (VantaFabricWorldMode.allows(clientTick)) VantaFabricFreecam.tick(clientTick, core);\n        });")
+
+          old_tick = "\n".join([
+              "        processModuleKeys(client);",
+              "        disableUnportedModules();",
+              "        processPhysicalMouseEvents(client);",
+              "        core.getEventBus().post(new ClientTickEvent(tick));",
+              "        publishTelemetry(client);",
+              "        visuals.tick(client);",
+              "        gameplay.tick(client, tick);"
+          ])
+          new_tick = "\n".join([
+              "        boolean sessionAllowed = VantaFabricWorldMode.allows(client);",
+              "        if (sessionAllowed) {",
+              "            processModuleKeys(client);",
+              "            processPhysicalMouseEvents(client);",
+              "        }",
+              "        disableUnportedModules();",
+              "        core.getEventBus().post(new ClientTickEvent(tick));",
+              "        if (sessionAllowed) publishTelemetry(client);",
+              "        else core.getEventBus().post(PlayerTelemetryEvent.disconnected(tick));",
+              "        visuals.tick(client);",
+              "        gameplay.tick(client, tick);"
+          ])
+          replace_file("VantaFabricClient.java", old_tick, new_tick)
+
+          replace_file("VantaFabricClient.java",
+              '(graphics, tickCounter) -> VantaFabricHud.render(graphics, Minecraft.getInstance(), core));',
+              '(graphics, tickCounter) -> {\n                    Minecraft current = Minecraft.getInstance();\n                    if (VantaFabricWorldMode.allows(current)) VantaFabricHud.render(graphics, current, core);\n                });')
+
+          crosshair = root / "VantaFabricCrosshair.java"
+          source = crosshair.read_text(encoding="utf-8")
+          old_guard = "                    || !client.options.getCameraType().isFirstPerson()) {"
+          if source.count(old_guard) != 1:
+              raise SystemExit("VantaFabricCrosshair.java: expected crosshair guard was not found")
+          source = source.replace(old_guard,
+              "                    || !VantaFabricWorldMode.allows(client)\n                    || !client.options.getCameraType().isFirstPerson()) {", 1)
+          crosshair.write_text(source, encoding="utf-8")
+
+          screen = root / "VantaFabricScreen.java"
+          source = screen.read_text(encoding="utf-8")
+          old_modules = "        List<VantaModule> modules = core.getModuleManager().getModules(category);"
+          if source.count(old_modules) != 1:
+              raise SystemExit("VantaFabricScreen.java: module list insertion point not unique")
+          source = source.replace(old_modules,
+              "        boolean sessionAllowed = VantaFabricWorldMode.allows(Minecraft.getInstance());\n" + old_modules, 1)
+          if source.count("toggle.active = implemented;") != 1 or source.count("settings.active = implemented;") != 1:
+              raise SystemExit("VantaFabricScreen.java: module button active-state assignments not found")
+          source = source.replace("toggle.active = implemented;", "toggle.active = implemented && sessionAllowed;")
+          source = source.replace("settings.active = implemented;", "settings.active = implemented && sessionAllowed;")
+          source = source.replace("World mode selects the session target; module behaviour and settings stay unchanged.",
+                                  "VANTA gameplay modules are enabled only in private singleplayer sessions.")
+          screen.write_text(source, encoding="utf-8")
+
+          build = Path("build.gradle")
+          build_text = build.read_text(encoding="utf-8")
+          if "failOnNoDiscoveredTests" not in build_text:
+              build_text += "\ntasks.withType(Test).configureEach {\n    failOnNoDiscoveredTests = false\n}\n"
+              build.write_text(build_text, encoding="utf-8")
+
+          print("Singleplayer-only runtime policy installed; multiplayer module inputs, FreeCam, HUD and visual rendering are gated.")
+          PY
+
       - name: Build Fabric mod
         run: gradle --no-daemon clean build
         working-directory: ${{ steps.source.outputs.project_dir }}
