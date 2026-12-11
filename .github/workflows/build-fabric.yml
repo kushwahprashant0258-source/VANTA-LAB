@@ -88,6 +88,14 @@ jobs:
             echo "===== $file ($first-$last) ====="
             sed -n "${first},${last}p" "$file"
           done
+          echo "===== build.gradle ====="
+          sed -n '1,240p' build.gradle
+          echo "===== VantaFabricWorldMode.java ====="
+          sed -n '1,240p' src/fabric/java/lab/client/fabric/VantaFabricWorldMode.java
+          echo "===== VantaFabricScreen.java ====="
+          sed -n '1,260p' src/fabric/java/lab/client/fabric/VantaFabricScreen.java
+          echo "===== test sources ====="
+          find src/test -type f -maxdepth 8 -print 2>/dev/null || true
       - name: Apply Minecraft 1.21.11 API migrations
         working-directory: ${{ steps.source.outputs.project_dir }}
         shell: bash
