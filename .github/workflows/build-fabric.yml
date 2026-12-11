@@ -197,6 +197,15 @@ jobs:
               source = source.replace(old, new, 1)
           editor.write_text(source, encoding="utf-8")
 
+          hud_load_try = (
+              "        try {\n"
+              "            core.getHudLayoutManager().load(new File(config, \"hud-layout.properties\"),\n"
+              "                    client.getWindow().getGuiScaledHeight());\n"
+              "        } catch (IOException | RuntimeException exception) {"
+          )
+          hud_load_fixed = hud_load_try.replace("IOException | ", "")
+          replace("VantaFabricClient.java", hud_load_try, hud_load_fixed)
+
           for name in ("VantaFabricCrosshair.java", "VantaFabricNotesScreen.java", "VantaFabricClient.java"):
               file = root / name
               source = file.read_text(encoding="utf-8")
