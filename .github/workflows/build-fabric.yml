@@ -70,6 +70,24 @@ jobs:
           java --version
           gradle --version
 
+      - name: Emit affected source sections for API migration
+        working-directory: ${{ steps.source.outputs.project_dir }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for spec in \
+            'src/fabric/java/lab/client/fabric/VantaFabricHud.java:140:220' \
+            'src/fabric/java/lab/client/fabric/VantaFabricHudEditorScreen.java:1:150' \
+            'src/fabric/java/lab/client/fabric/VantaFabricVisuals.java:1:190' \
+            'src/fabric/java/lab/client/fabric/VantaFabricClient.java:1:175' \
+            'src/fabric/java/lab/client/fabric/VantaFabricFreecam.java:55:100' \
+            'src/fabric/java/lab/client/fabric/VantaFabricGameplay.java:530:565' \
+            'src/fabric/java/lab/client/fabric/VantaFabricCrosshair.java:1:55' \
+            'src/fabric/java/lab/client/fabric/VantaFabricNotesScreen.java:45:80'; do
+            file=${spec%%:*}; rest=${spec#*:}; first=${rest%%:*}; last=${rest##*:}
+            echo "===== $file ($first-$last) ====="
+            sed -n "${first},${last}p" "$file"
+          done
       - name: Build Fabric mod
         run: gradle --no-daemon clean build
         working-directory: ${{ steps.source.outputs.project_dir }}
